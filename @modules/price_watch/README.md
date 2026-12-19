@@ -1,5 +1,10 @@
 # Price watch (eBay + Amazon + Best Buy)
 
+The build-deals Claude and Codex launchers share an operating-system lock across the whole run. A second launch is
+skipped while either is active; the lock is released when the process exits. The monitor includes both report histories
+and shows listing observations from state.json. A listing not seen in a completed search is not necessarily sold.
+The report instructions request listing-specific compatibility evidence and copy-ready seller questions; they never send messages.
+
 Watches products across stores on a timer. It plays a sound and shows a Windows notification when a matching
 offer **appears**, **comes back in stock** or **drops in price**. Every cycle it writes a dashboard comparing
 the best price per product on each store. Alert only: it never buys, bids, adds to cart or messages anyone.
@@ -113,13 +118,15 @@ A product with `"deal_price": N` (price + shipping) gets:
 - a ✓ on its row in the product table;
 - one alert per deal (again only if the same listing gets cheaper), even on the first (baseline) cycle.
 
+Keep N at or under the product's `max_price`: an offer over the cap doesn't match, so it can't be a deal.
+
 `config_check.py watches/<name>.json` prices selectable eBay listings of products with a `"configure"` block
 (`model` regex, `ram_gb_min`, `psu_min_w`): it picks the cheapest in-stock combination from the page's option data,
 **selects it menu by menu on the page**, and keeps the price only if the page then shows that price ("confirmed").
 Results: `configured.json` next to the dashboard (rows older than 24 h don't count).
 
 ### Scheduled build-deals check
-`watches/build-deals.json` (RTX 5060 Ti 16GB, Lenovo P520 64GB+, HP Z4 G4 64GB+, 1TB NVMe) runs from Windows Task
+`watches/build-deals.json` (eBay only: RTX 5060 Ti 16GB at or under $750) runs from Windows Task
 Scheduler task **"AI Web-Auto build deals"** at 06:00, 12:00 and 18:00 (every 6 h, never midnight-6 AM; only while
 you are signed in; a missed time is skipped, not caught up). `run-build-deals.bat`: one watch cycle -> `config_check.py`
 -> `claude -p` with `build-deals-analysis.md` (tools limited to Read/Write/Glob/Grep, `dontAsk`) writes

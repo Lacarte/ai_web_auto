@@ -25,7 +25,14 @@ export class MessageRouter {
   getStatus() {
     return {
       connected: this.ws.connected,
+      state: this.ws.status,
       url: this.ws.url,
+      connectedAppId: this.ws.connectedAppId,
+      expectedAppId: this.ws._expectedAppId,
+      scanning: this.ws._scanning,
+      preferredPort: this.ws._preferredPort,
+      urlList: this.ws.urls,
+      urlIndex: this.ws._urlIndex,
       taskLog: this._taskLog.slice(-50),
     };
   }

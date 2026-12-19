@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="container">
-    <!-- Header with Machined Control-Room Brand -->
+    <!-- Header -->
     <div class="header-bar">
       <div class="brand">
         <div class="brand-icon">AW</div>
@@ -20,20 +20,44 @@
       <span id="ws-badge" class="badge disconnected">Disconnected</span>
     </div>
 
-    <!-- Status Panel -->
-    <div class="panel">
-      <div class="status-row">
-        <div class="status-left">
-          <div id="status-indicator" class="status-indicator"></div>
-          <span class="status-label">Engine Socket</span>
-        </div>
-        <span id="ws-status" style="font-family: var(--mono); font-size: 11px; color: var(--muted);">ws://localhost:8765</span>
+    <!-- Discovery Pipeline -->
+    <div class="panel pipeline" id="pipeline">
+      <div class="pipeline-title">Discovery Pipeline</div>
+      <div class="step" id="step-sw">
+        <span class="step-dot" data-state="wait"></span>
+        <span class="step-label">Service Worker</span>
+        <span class="step-value" id="val-sw">checking...</span>
+      </div>
+      <div class="step" id="step-port">
+        <span class="step-dot" data-state="wait"></span>
+        <span class="step-label">Port</span>
+        <span class="step-value" id="val-port">--</span>
+      </div>
+      <div class="step" id="step-socket">
+        <span class="step-dot" data-state="wait"></span>
+        <span class="step-label">Socket</span>
+        <span class="step-value" id="val-socket">--</span>
+      </div>
+      <div class="step" id="step-auth">
+        <span class="step-dot" data-state="wait"></span>
+        <span class="step-label">Auth</span>
+        <span class="step-value" id="val-auth">--</span>
+      </div>
+      <div class="step" id="step-identity">
+        <span class="step-dot" data-state="wait"></span>
+        <span class="step-label">Identity</span>
+        <span class="step-value" id="val-identity">--</span>
       </div>
     </div>
 
-    <!-- Auth Token Configuration -->
+    <!-- Connection Configuration -->
     <div class="config-section">
-      <label for="auth-token">Security Auth Token</label>
+      <label for="ws-port">Port <span style="font-weight:400;color:var(--muted)">(blank = auto 8765-8769)</span></label>
+      <div class="input-row">
+        <input id="ws-port" type="text" placeholder="auto" spellcheck="false" autocomplete="off" style="width:72px;text-align:center">
+        <button id="save-port" class="primary">Set</button>
+      </div>
+      <label for="auth-token" style="margin-top:6px">Auth Token</label>
       <div class="input-row">
         <input id="auth-token" type="text" value="local-dev-token" spellcheck="false" autocomplete="off">
         <button id="save-token" class="primary">Save</button>
@@ -42,15 +66,9 @@
 
     <!-- Controls -->
     <div class="controls">
-      <button id="btn-reconnect">
-        <span>🔄</span> Reconnect
-      </button>
-      <button id="btn-screenshot">
-        <span>📸</span> Shot
-      </button>
-      <button id="btn-extract">
-        <span>🔍</span> DOM
-      </button>
+      <button id="btn-reconnect">Reconnect</button>
+      <button id="btn-screenshot">Shot</button>
+      <button id="btn-extract">DOM</button>
     </div>
 
     <!-- Log Console -->
@@ -60,7 +78,7 @@
         <span id="log-count" class="log-count">0 events</span>
       </div>
       <div id="log-container">
-        <div class="log-entry" style="opacity: 0.5;">Waiting for server handshake...</div>
+        <div class="log-entry" style="opacity: 0.5;">Waiting for engine activity...</div>
       </div>
     </div>
   </div>

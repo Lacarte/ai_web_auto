@@ -1,8 +1,10 @@
 """Deal Watch page (price_watch/webapp/server.py): run logs, status JSON, safe file serving, Run-now guard, chime."""
 import json
+import msvcrt
 import os
 import sys
 import tempfile
+import subprocess
 import threading
 import time
 import unittest
@@ -36,6 +38,7 @@ class Logs(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.rep = Path(self.tmp.name)
         mock.patch.object(S, "REPORTS", self.rep).start()
+        mock.patch.object(S, "CODEX_REPORTS", self.rep / "codex").start()
         self.addCleanup(mock.patch.stopall)
 
     def log(self, ts, text, age_h=0.0):
@@ -72,13 +75,22 @@ class Logs(unittest.TestCase):
             self.assertEqual(S.start_run()[0], False)
             run.assert_not_called()
 
+    def test_codex_run_is_separate_and_has_own_report(self):
+        codex = self.rep / "codex"
+        codex.mkdir()
+        (codex / "run-2026-10-30-1200.log").write_text(LOG_DONE.format(claude=0).replace("claude exit", "codex exit"), encoding="utf-8")
+        (codex / "report-2026-10-30-1200.html").write_text("report", encoding="utf-8")
+        r = S.runs()[0]
+        self.assertEqual((r["source"], r["status"], r["exit_codes"]["codex"]), ("codex", "ok", 0))
+        self.assertIsNotNone(r["report"])
+
 
 class Http(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         d = Path(cls.tmp.name)
-        cls.patches = [mock.patch.object(S, "REPORTS", d / "reports"), mock.patch.object(S, "WATCH_DIR", d / "watch"),
+        cls.patches = [mock.patch.object(S, "REPORTS", d / "reports"), mock.patch.object(S, "CODEX_REPORTS", d / "codex"), mock.patch.object(S, "WATCH_DIR", d / "watch"),
                        mock.patch.object(S, "schedule", lambda: {"state": "Ready", "next": "2026-10-31T06:00:00", "times": ["06:00", "12:00", "18:00"]})]
         for p in cls.patches:
             p.start()
@@ -112,7 +124,8 @@ class Http(unittest.TestCase):
         self.assertEqual(self.get("/")[0], 200)
         code, body = self.get("/api/status")
         st = json.loads(body)
-        self.assertEqual((code, st["opportunities"]["deals"][0]["total"], st["products"][0]["deal_price"]), (200, 440.0, 450))
+        deal_price = json.loads(S.WATCH_FILE.read_text(encoding="utf-8"))["products"]["RTX 5060 Ti 16GB"]["deal_price"]  # the user's to change
+        self.assertEqual((code, st["opportunities"]["deals"][0]["total"], st["products"][0]["deal_price"]), (200, 440.0, deal_price))
         self.assertEqual(self.get("/reports/report-2026-10-30-1800.html"), (200, b"<p>report</p>"))
         self.assertEqual(self.get("/fonts/inter-latin-400-normal.woff2")[0], 200)
 
@@ -140,6 +153,24 @@ class NoWindows(unittest.TestCase):
         for c in run.call_args_list:
             self.assertEqual(c.kwargs.get("creationflags"), S.NO_WINDOW)
         self.assertTrue(S.NO_WINDOW)  # CREATE_NO_WINDOW exists on Windows
+
+    def test_guard_rejects_a_second_launcher(self):
+        lock_path = ROOT / "@modules" / "price_watch" / "@downloads" / "build-deals.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as lock:
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                self.skipTest("a real build-deals run holds the lock")
+            try:
+                result = subprocess.run([sys.executable, str(ROOT / "@modules" / "price_watch" / "run_guard.py"),
+                                         "run-build-deals-codex.bat"], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("already in progress", result.stdout)
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 class Chime(unittest.TestCase):

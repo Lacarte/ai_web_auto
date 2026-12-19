@@ -25,3 +25,9 @@
 - 2026-10-30: an eBay search card showed MSI RTX 5060 Ti 800020842561 at $617.99 while its page said "This item is out
   of stock" (no Buy It Now button). The dashboard made it the best offer. Each cycle now reads the listing pages of the
   cheapest matching eBay offers (verify_per_cycle 3, reused 6 h); out of stock drops the offer.
+- 2026-11-02: deal prices of 450 / 420 / 420 raised no opportunity in 8 runs, because the market floor was 650+ / 480+ /
+  550. They were budget targets, not market prices. Test a new deal price against saved offers first: 5060 Ti and P520
+  flagged nothing below 725 and 730. A deal price over `max_price` would also never fire, so the caps moved with them.
+- 2026-11-15: the shared "accessory" reject set hid two real RTX 5060 Ti cards whose titles end in "Fan Heatsink"
+  (267828682420, 860142199290; neither was under the cap with shipping). The RTX 4090 product doesn't use the set: it
+  rejects only "<part> only", "for RTX", "compatible with" and replacement fans, plus a $900 price floor.

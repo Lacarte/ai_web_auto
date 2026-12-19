@@ -1,0 +1,16 @@
+{
+  "pages": {
+    "channel": {
+      "url_pattern": "https://www.youtube.com/@{handle}",
+      "ready_when_any": [
+        "video_tile"
+      ]
+    },
+    "studio": {
+      "url_pattern": "https://studio.youtube.com/channel/{id}",
+      "ready_when_any": [
+        "studio_view"
+      ]
+    }
+  }
+}

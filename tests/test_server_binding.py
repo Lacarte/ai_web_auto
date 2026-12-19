@@ -61,6 +61,89 @@ def script():
     return Command(action="execute_script", params={"script": "1"})
 
 
+class RoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.server = WebSocketServer()
+        self.browser = FakeExtension()
+        self.task = await connect(self.server, self.browser)
+        self.addAsyncCleanup(disconnect, self.browser, self.task)
+
+    async def test_other_tab_and_other_browser_cannot_change_bound_state(self):
+        s = self.server
+        old = self.browser
+        current = FakeExtension()
+        self.addAsyncCleanup(disconnect, current, await connect(s, current))
+        s.bind(42)
+        for ws, tab, url in [(current, 42, "correct"), (current, 99, "wrong"), (old, 42, "old")]:
+            await s._route_message(ws, {"type": "event", "event": "page_load",
+                                        "data": {"tabId": tab, "url": url}})
+        self.assertEqual(s.session.browser.url, "correct")
+        s.bind(99)
+        self.assertEqual(s.session.browser.url, "")
+
+    async def test_disconnected_browser_releases_only_its_own_command(self):
+        s = self.server
+        pending = asyncio.create_task(s.screenshot())
+        await asyncio.sleep(0)
+        other = FakeExtension()
+        self.addAsyncCleanup(disconnect, other, await connect(s, other))
+        second = asyncio.create_task(s.screenshot())
+        await asyncio.sleep(0)
+        await s._route_message(other, {"type": "response", "correlation_id": self.browser.commands[0]["id"]})
+        await disconnect(self.browser, self.task)
+        with self.assertRaisesRegex(ConnectionError, "outcome unknown"):
+            await asyncio.wait_for(pending, 1)
+        await s._route_message(other, {"type": "response", "correlation_id": other.commands[0]["id"],
+                                       "data": {"screenshot": "new"}})
+        self.assertEqual((await second).data.screenshot, "new")
+        self.assertFalse(s._pending)
+
+    async def test_wait_budget_and_cancellation(self):
+        pending = asyncio.create_task(self.server.wait_for("element_visible", "#price", 1250))
+        await asyncio.sleep(0)
+        msg = self.browser.commands[0]
+        self.assertEqual(msg["params"]["timeout"], 1250)
+        self.assertGreater(msg["timeout"], 1250)
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        self.assertFalse(self.server._pending)
+
+    async def test_binding_overrides_command_without_mutating_it(self):
+        self.server.bind(42)
+        command = script()
+        command.params["tab_id"] = 89
+        response = await self.server.send_command(command, timeout=0.01)
+        self.assertTrue(response.outcome_unknown)
+        self.assertEqual(command.params["tab_id"], 89)
+        self.assertEqual(self.browser.commands[0]["params"]["tab_id"], 42)
+
+
+class SocketIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bound_wait_over_loopback(self):
+        import websockets
+
+        server = WebSocketServer()
+        async with websockets.serve(server._handle_connection, "127.0.0.1", 0) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as client:
+                await client.send(FakeExtension().auth)
+                self.assertEqual(json.loads(await client.recv())["status"], "accepted")
+                server.bind(42)
+                waiting = asyncio.create_task(server.wait_for("element_visible", "#price", 500))
+                cmd = json.loads(await asyncio.wait_for(client.recv(), 2))
+                self.assertEqual(cmd["params"]["tab_id"], 42)
+                await client.send(json.dumps({"type": "event", "event": "page_load",
+                                              "data": {"tabId": 99, "url": "wrong"}}))
+                await client.send(json.dumps({"type": "response", "correlation_id": cmd["id"],
+                                              "status": "failure", "error": "Timed out waiting for #price"}))
+                result = await waiting
+                self.assertEqual(result.status, "failure")
+                self.assertIn("#price", result.error)
+                self.assertFalse(result.outcome_unknown)
+                self.assertEqual(server.session.browser.url, "")
+
+
 class TestBinding(unittest.TestCase):
     def test_bound_commands_name_the_tab(self):
         async def scenario():

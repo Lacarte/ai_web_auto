@@ -1,0 +1,12 @@
+{
+  "locators": {
+    "video_tile": {
+      "page": "channel",
+      "css": "ytd-rich-item-renderer"
+    },
+    "studio_view": {
+      "page": "studio",
+      "css": "ytcp-app"
+    }
+  }
+}

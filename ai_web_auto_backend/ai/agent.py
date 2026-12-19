@@ -86,25 +86,59 @@ class AIAgent:
         self._confirmation_callback = callback
 
     async def execute_task(self, task: Task) -> TaskResult:
-        start_ms = int(time.time() * 1000)
+        owns_binding = self.server.bound_connection_id is None
+        if owns_binding:
+            self.server.bind(None)
+        observing = False
+        try:
+            start_ms = int(time.time() * 1000)
+            if task.start_url:
+                nav = await self.server.navigate(task.start_url)
+                if nav.status != ResponseStatus.SUCCESS:
+                    return self._failed_task(task, f"Navigation failed: {nav.error}")
+                if owns_binding and nav.data.tabId is not None:
+                    self.server.bind(nav.data.tabId)
+                ready = await self.server.wait_for("network_idle", timeout_ms=5000)
+                if ready.status != ResponseStatus.SUCCESS:
+                    return self._failed_task(task, f"Page not ready: {ready.error}")
+
+            initial = await self.server.screenshot()
+            if initial.status != ResponseStatus.SUCCESS:
+                return self._failed_task(task, f"Screenshot failed: {initial.error}")
+            if owns_binding and self.server.bound_tab_id is None and initial.data.tabId is not None:
+                self.server.bind(initial.data.tabId)
+                await self.server.session.update_from_response(initial.data.model_dump(exclude_unset=True))
+            await self.server.extract("text")
+            await self.server.observe_start()
+            observing = True
+            return await self._run_steps(task, start_ms)
+        finally:
+            if observing:
+                try:
+                    await self.server.observe_stop()
+                except Exception as exc:
+                    logger.warning(f"Could not stop observation: {exc}")
+            if owns_binding:
+                self.server.unbind()
+
+    @staticmethod
+    def _failed_task(task: Task, error: str) -> TaskResult:
+        return TaskResult(task_id=task.id, objective=task.objective, success=False,
+                          steps_taken=task.steps_taken, error=error)
+
+    async def _attempt(self, task: Task, decision: dict) -> Response | None:
+        action = decision.get("action", "")
+        if self.safety.needs_confirmation(action, decision.get("params", {})):
+            if not self._confirmation_callback or not self._confirmation_callback(decision):
+                status = "rejected" if self._confirmation_callback else "skipped_no_confirmation"
+                task.action_history.append({**decision, "status": status})
+                return None
+        resp = await self._execute_action(decision)
+        task.action_history.append({**decision, "status": resp.status.value, "error": resp.error})
+        return resp
+
+    async def _run_steps(self, task: Task, start_ms: int) -> TaskResult:
         screenshots: list[str] = []
-
-        # Navigate to start URL if provided
-        if task.start_url:
-            resp = await self.server.navigate(task.start_url)
-            if resp.status == ResponseStatus.FAILURE:
-                return TaskResult(
-                    task_id=task.id, objective=task.objective, success=False,
-                    error=f"Failed to navigate to {task.start_url}: {resp.error}",
-                )
-            # Wait for page load
-            await self.server.wait_for("network_idle", timeout_ms=5000)
-
-        # Get initial state and start DOM observation
-        await self.server.screenshot()
-        await self.server.extract("text")
-        await self.server.observe_start()
-
         for step in range(task.max_steps):
             task.steps_taken = step + 1
             state = self.server.session
@@ -135,7 +169,6 @@ class AIAgent:
 
             # Check if done
             if action == "done":
-                await self.server.observe_stop()
                 result_data = action_dict.get("params", {}).get("result", {})
                 return TaskResult(
                     task_id=task.id, objective=task.objective, success=True,
@@ -143,38 +176,24 @@ class AIAgent:
                     duration_ms=int(time.time() * 1000) - start_ms,
                 )
 
-            # Safety confirmation
-            if self.safety.needs_confirmation(action, action_dict.get("params", {})):
-                if self._confirmation_callback:
-                    if not self._confirmation_callback(action_dict):
-                        logger.info("Action rejected by human")
-                        task.action_history.append({**action_dict, "status": "rejected"})
-                        continue
-                else:
-                    logger.warning(f"Skipping action requiring confirmation (no callback): {action}")
-                    task.action_history.append({**action_dict, "status": "skipped_no_confirmation"})
-                    continue
+            resp = await self._attempt(task, action_dict)
+            if resp is None:
+                continue
+            if resp.outcome_unknown:
+                return self._failed_task(task, resp.error or "Action outcome unknown")
+            fallback = action_dict.get("fallback_action")
+            if resp.status == ResponseStatus.FAILURE and isinstance(fallback, dict) and fallback.get("action"):
+                backup = await self._attempt(task, fallback)
+                if backup is not None and backup.outcome_unknown:
+                    return self._failed_task(task, backup.error or "Fallback outcome unknown")
 
-            # Execute the action
-            resp = await self._execute_action(action_dict)
-            status = "success" if resp.status == ResponseStatus.SUCCESS else "failure"
-            task.action_history.append({**action_dict, "status": status})
+            if action != "screenshot" or resp.status == ResponseStatus.FAILURE:
+                capture = await self.server.screenshot()
+                if capture.status != ResponseStatus.SUCCESS:
+                    return self._failed_task(task, f"Screenshot failed: {capture.error}")
+                if capture.data.screenshot:
+                    screenshots.append(capture.data.screenshot)
 
-            # Capture screenshot after each action for AI context
-            if action != "screenshot":
-                ss_resp = await self.server.screenshot()
-                if ss_resp.data.screenshot:
-                    screenshots.append(ss_resp.data.screenshot)
-
-            # If action failed, try fallback
-            if resp.status == ResponseStatus.FAILURE and action_dict.get("fallback_action"):
-                logger.info("Primary action failed, trying fallback...")
-                fb = action_dict["fallback_action"]
-                if isinstance(fb, dict) and fb.get("action"):
-                    fb_resp = await self._execute_action(fb)
-                    task.action_history.append({**fb, "status": "success" if fb_resp.status == ResponseStatus.SUCCESS else "failure"})
-
-        await self.server.observe_stop()
         return TaskResult(
             task_id=task.id, objective=task.objective, success=False,
             steps_taken=task.max_steps, screenshots=screenshots,

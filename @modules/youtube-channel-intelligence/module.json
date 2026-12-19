@@ -1,0 +1,18 @@
+{
+  "name": "youtube-channel-intelligence",
+  "title": "YouTube Channel Intelligence",
+  "app_url": "https://www.youtube.com/",
+  "origins": [
+    "https://www.youtube.com",
+    "https://studio.youtube.com"
+  ],
+  "requires_login": false,
+  "entry_points": {
+    "report": "run.py",
+    "studio": "studio.py"
+  },
+  "settings": {
+    "cache_hours": 24,
+    "minimum_matched": 4
+  }
+}

@@ -27,6 +27,7 @@ MOD = HERE.parent
 DL = MOD / "@downloads"
 WATCH_DIR = DL / "watch-build-deals"
 REPORTS = DL / "build-deals-reports"
+CODEX_REPORTS = DL / "build-deals-codex-reports"
 WATCH_FILE = MOD / "watches" / "build-deals.json"
 CHIME = MOD / "sounds" / "opportunity.wav"
 TASK = "AI Web-Auto build deals"
@@ -52,19 +53,20 @@ def parse_log(path: Path, now: float | None = None) -> dict:
     text = path.read_text(encoding="utf-8", errors="replace")
     ts = path.stem.replace("run-", "")
     steps = [int(m) for m in re.findall(r"^STEP (\d)/3", text, re.M)]
-    codes = {k: int(v) for k, v in re.findall(r"^(price_watch|config_check|claude) exit code (-?\d+)", text, re.M)}
+    codes = {k: int(v) for k, v in re.findall(r"^(price_watch|config_check|claude|codex) exit code (-?\d+)", text, re.M)}
     done = bool(re.search(r"^DONE\b", text, re.M))
     age_h = ((now or time.time()) - path.stat().st_mtime) / 3600
     if not done:
         status = "running" if age_h < RUN_STALE_H else "stopped"
     else:
-        status = "ok" if codes and all(v == 0 for v in codes.values()) else "warn"
+        status = "ok" if all(k in codes for k in ("price_watch", "config_check")) and ("claude" in codes or "codex" in codes) and all(v == 0 for v in codes.values()) else "warn"
     blocked = re.findall(r"(WAITING: [^\n]+|Blocked[^\n]*|robot check[^\n]*|preflight failed[^\n]*)", text)
-    report = REPORTS / f"report-{ts}.html"
-    snap = _json(REPORTS / f"compare-{ts}.json", None)
+    report = path.parent / f"report-{ts}.html"
+    snap = _json(path.parent / f"compare-{ts}.json", None)
     lines = [l for l in text.splitlines() if not NOISE.search(l)]
-    return {"id": ts, "log": path.name, "started": _when(ts), "step": max(steps) if steps else 0,
-            "step_name": STEPS.get(max(steps)) if steps else "starting", "exit_codes": codes, "done": done,
+    source = "codex" if path.parent == CODEX_REPORTS else "claude"
+    return {"id": f"codex-{ts}" if source == "codex" else ts, "source": source, "log": path.name, "started": _when(ts), "step": max(steps) if steps else 0,
+            "step_name": ("Codex report" if source == "codex" and steps and max(steps) == 3 else STEPS.get(max(steps))) if steps else "starting", "exit_codes": codes, "done": done,
             "status": status, "report": report.name if report.exists() else None,
             "deals": len(snap.get("deals", [])) if snap else None, "notes": blocked[-3:], "tail": lines[-60:]}
 
@@ -77,13 +79,14 @@ def _when(ts: str) -> str | None:
 
 
 def runs(limit: int = 25) -> list[dict]:
-    logs = sorted(REPORTS.glob("run-*.log"), reverse=True)[:limit] if REPORTS.exists() else []
+    logs = sorted([*REPORTS.glob("run-*.log"), *CODEX_REPORTS.glob("run-*.log")], key=lambda p: p.name, reverse=True)[:limit]
     return [parse_log(p) for p in logs]
 
 
 def opportunities() -> dict:
     cmp_ = _json(WATCH_DIR / "compare.json", {})
-    return {"at": cmp_.get("at"), "cycle": cmp_.get("cycle"), "deals": cmp_.get("deals", [])}
+    deals = sorted(cmp_.get("deals", []), key=lambda d: "rtx" not in d.get("product", "").lower())
+    return {"at": cmp_.get("at"), "cycle": cmp_.get("cycle"), "deals": deals}
 
 
 def products() -> list[dict]:
@@ -101,7 +104,29 @@ def products() -> list[dict]:
     for x in out:
         x["configured"] = [{k: c.get(k) for k in ("url", "title", "page_price", "shipping", "options", "checked_at")}
                            for c in configured if c.get("product") == x["product"]][:4]
-    return out
+    return sorted(out, key=lambda x: ("rtx" not in x["product"].lower(), x["product"]))
+
+
+def history() -> list[dict]:
+    """Listing observations, not claims that an unseen listing sold."""
+    state = _json(WATCH_DIR / "state.json", {})
+    rows = []
+    for rec in state.get("items", {}).values():
+        h = rec.get("history") or []
+        if not h:
+            continue
+        if len(h) > 1:
+            before, after = h[-2], h[-1]
+            label = "Price or availability changed"
+            rows.append({"at": after.get("at"), "label": label, "product": rec.get("product"),
+                         "url": rec.get("url"), "title": rec.get("title"), "before": before.get("total"),
+                         "after": after.get("total"), "availability": after.get("availability")})
+        rows.append({"at": rec.get("first_seen"), "label": "First seen", "product": rec.get("product"),
+                     "url": rec.get("url"), "title": rec.get("title"), "after": h[0].get("total")})
+        if rec.get("gone_since"):
+            rows.append({"at": rec["gone_since"], "label": "Not seen in search (not confirmed sold; older searches may be incomplete)",
+                         "product": rec.get("product"), "url": rec.get("url"), "title": rec.get("title")})
+    return sorted(rows, key=lambda r: r.get("at") or "", reverse=True)[:30]
 
 
 _sched_cache: dict = {"at": 0.0, "data": None}
@@ -131,11 +156,11 @@ def status() -> dict:
     rs = runs()
     return {"now": datetime.now().isoformat(timespec="seconds"), "schedule": schedule(), "runs": rs,
             "running": next((r for r in rs if r["status"] == "running"), None), "opportunities": opportunities(),
-            "products": products(), "deal_prices": {n: p.get("deal_price") for n, p in watch["products"].items() if p.get("deal_price")}}
+            "products": products(), "history": history(), "deal_prices": {n: p.get("deal_price") for n, p in watch["products"].items() if p.get("deal_price")}}
 
 
 def start_run() -> tuple[bool, str]:
-    if any(r["status"] == "running" for r in runs(3)):
+    if any(r["status"] == "running" for r in runs()):
         return False, "a run is already in progress"
     r = subprocess.run(["schtasks", "/Run", "/TN", TASK], capture_output=True, text=True, creationflags=NO_WINDOW)
     _sched_cache["at"] = 0.0
@@ -181,6 +206,9 @@ class Handler(BaseHTTPRequestHandler):
             ext = path.rsplit(".", 1)[-1]
             return self._file(REPORTS / path[9:], {"html": "text/html; charset=utf-8", "log": "text/plain; charset=utf-8",
                                                    "json": "application/json"}[ext])
+        if path.startswith("/codex-reports/") and SAFE_REPORT.match(path[15:]):
+            ext = path.rsplit(".", 1)[-1]
+            return self._file(CODEX_REPORTS / path[15:], {"html": "text/html; charset=utf-8", "log": "text/plain; charset=utf-8", "json": "application/json"}[ext])
         if path == "/dashboard":
             return self._file(WATCH_DIR / "dashboard.html", "text/html; charset=utf-8")
         self._send(404, b"not found", "text/plain")

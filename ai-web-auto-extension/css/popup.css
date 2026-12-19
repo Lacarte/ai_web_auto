@@ -329,3 +329,104 @@ button.primary:hover {
 .log-entry.running {
   color: var(--run);
 }
+
+/* ── Discovery Pipeline ──────────────────────────────────────────────── */
+
+.pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 10px 12px 8px !important;
+}
+
+.pipeline-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--faint);
+  margin-bottom: 8px;
+}
+
+.step {
+  display: grid;
+  grid-template-columns: 14px 80px 1fr;
+  align-items: center;
+  gap: 0;
+  padding: 4px 0;
+  position: relative;
+}
+
+/* vertical connector between dots */
+.step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 4.5px;
+  top: 18px;
+  width: 1px;
+  height: calc(100% - 10px);
+  background: var(--line);
+}
+
+.step-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: block;
+  transition: all 0.25s ease;
+  position: relative;
+  z-index: 1;
+}
+
+.step-dot[data-state="ok"]   { background: var(--ok);   box-shadow: 0 0 6px var(--ok); }
+.step-dot[data-state="run"]  { background: var(--warn);  box-shadow: 0 0 6px var(--warn); animation: pulse-dot 1.2s ease-in-out infinite; }
+.step-dot[data-state="fail"] { background: var(--fail);  box-shadow: 0 0 6px var(--fail); }
+.step-dot[data-state="wait"] { background: var(--line-2); box-shadow: none; }
+.step-dot[data-state="skip"] { background: var(--faint);  box-shadow: none; opacity: 0.5; }
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.4; }
+}
+
+.step-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.step-value {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--text-2);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-value.ok   { color: var(--ok); }
+.step-value.fail { color: var(--fail); }
+.step-value.warn { color: var(--warn); }
+.step-value.dim  { color: var(--faint); }
+
+/* Badge additions for new states */
+.badge.connecting {
+  background: var(--warn-dim);
+  border-color: rgba(240, 173, 75, 0.35);
+  color: var(--warn);
+  animation: pulse-badge 1.5s ease-in-out infinite;
+}
+
+.badge.error {
+  background: var(--fail-dim);
+  border-color: var(--fail-line);
+  color: var(--fail);
+}
+
+@keyframes pulse-badge {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.65; }
+}

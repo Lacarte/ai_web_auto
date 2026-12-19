@@ -146,6 +146,7 @@ class Response(BaseModel):
     type: ResponseType = ResponseType.RESPONSE
     status: ResponseStatus = ResponseStatus.SUCCESS
     data: ResponseData = Field(default_factory=ResponseData)
+    outcome_unknown: bool = False
     error: Optional[str] = None
 
 

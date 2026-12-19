@@ -10,6 +10,8 @@ import sys
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "@modules" / "elevenLabs" / "elevenlabs_downloader.py"
+if not MODULE_PATH.parent.is_dir():
+    raise unittest.SkipTest("ElevenLabs module is not installed")
 spec = importlib.util.spec_from_file_location("elevenlabs_downloader", MODULE_PATH)
 module = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {

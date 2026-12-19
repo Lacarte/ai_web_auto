@@ -16,20 +16,22 @@
  * - Banner/modal dismissal before automation
  */
 
+import { trackRequests, waitForCondition } from './modules/waits.js';
 import { WebSocketClient } from './modules/ws-client.js';
 import { MessageRouter } from './modules/message-router.js';
 import { diffSnapshots, computeStats, summarizeForAI } from './modules/dom-observer.js';
 
-// Try ports 8765-8769; the backend picks the first free one from the same range
+// Try ports 8765-8769; the backend picks the first free one from the same range.
+// Chrome's extension expects "ai-web-auto" (the default) — rejects SCRIPTASE's server.
 const WS_URLS = [8765, 8766, 8767, 8768, 8769].map(p => `ws://localhost:${p}`);
-const ws = new WebSocketClient(WS_URLS);
+const ws = new WebSocketClient(WS_URLS, 'ai-web-auto');
 const router = new MessageRouter(ws);
 
 // Log authentication handshake directly into Activity Log
 ws.onAuthSuccess((data) => {
   router.logTask({
     action: 'handshake',
-    status: 'connected (token verified)',
+    status: `connected (${data?.app_id || 'verified'})`,
     details: data?.message || 'WebSocket session established',
   });
 });
@@ -47,9 +49,6 @@ const domSnapshots = new Map(); // tabId → { selector, html, recording, interv
 
 // Track the tab we're automating
 let targetTabId = null;
-// Tab pinned by the current command's params.tab_id (a bound order); overrides every other choice
-let pinnedTabId = null;
-
 // Track debugger attachment per tab to maintain single session
 const attachedTabs = new Set();
 
@@ -59,12 +58,34 @@ ws.connect();
 
 // Keep service worker alive (MV3 kills after 30s inactivity)
 chrome.alarms.create('keepalive', { periodInMinutes: 0.25 });
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'keepalive') {
-    if (!ws.connected) {
-      console.log('[SW] Alarm: not connected, retrying...');
-      ws.connect();
+let _lastFilePort = null;
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== 'keepalive') return;
+
+  // Check ws-port.txt — batch scripts write it to pin the extension to a specific port.
+  // Apply directly to the WS client (chrome.storage.local may be broken/corrupt).
+  try {
+    const resp = await fetch(chrome.runtime.getURL('ws-port.txt') + '?' + Date.now());
+    if (resp.ok) {
+      const port = parseInt((await resp.text()).trim(), 10);
+      if (port >= 1024 && port <= 65535 && port !== _lastFilePort) {
+        _lastFilePort = port;
+        console.log('[SW] ws-port.txt override:', port);
+        ws._applyPort(port);
+        ws.reconnect();
+        try { chrome.storage.local.set({ ws_port: port }); } catch {}
+      }
+    } else if (_lastFilePort) {
+      _lastFilePort = null;
+      ws._applyPort(null);
+      ws.reconnect();
+      try { chrome.storage.local.remove('ws_port'); } catch {}
     }
+  } catch {}
+
+  if (!ws.connected) {
+    console.log('[SW] Alarm: not connected, retrying...');
+    ws.connect();
   }
 });
 
@@ -329,8 +350,8 @@ async function evalInMain(tabId, code) {
  * - Role-based selectors (e.g. [role="tab"][id$="-trigger-PORTRAIT"])
  * - aria-haspopup filtering
  */
-async function findPos(tabId, selectorOrXpath) {
-  return exec(tabId, (sel) => {
+async function findPos(tabId, selectorOrXpath, inspectOnly = false) {
+  return exec(tabId, (sel, inspectOnly) => {
     let el = null;
 
     if (sel.startsWith('/')) {
@@ -365,6 +386,12 @@ async function findPos(tabId, selectorOrXpath) {
     }
 
     if (!el) return { found: false };
+    if (inspectOnly) {
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      return { found: true, visible: rect.width > 0 && rect.height > 0 &&
+        style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none' };
+    }
 
     el.scrollIntoView({ behavior: 'instant', block: 'center' });
     const rect = el.getBoundingClientRect();
@@ -398,7 +425,7 @@ async function findPos(tabId, selectorOrXpath) {
       isCovered,
       topElementTag,
     };
-  }, [selectorOrXpath]);
+  }, [selectorOrXpath, inspectOnly]);
 }
 
 /**
@@ -470,41 +497,26 @@ async function getPageHTML(tabId) {
 // TAB MANAGEMENT
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function getTargetTabId() {
+async function getTargetTabId(pinnedTabId) {
   // 0. A bound order names its tab; never pick another one
   if (pinnedTabId != null) return pinnedTabId;
 
-  // 1. Check if user has an ElevenLabs tab open in any window — auto-activate it to foreground
-  const allTabs = await chrome.tabs.query({});
-  const elevenTabs = allTabs.filter(t => t.url && t.url.includes('elevenlabs.io'));
-  if (elevenTabs.length > 0) {
-    const chosen = elevenTabs.find(t => t.active) || elevenTabs[0];
-    targetTabId = chosen.id;
-    try {
-      await chrome.tabs.update(chosen.id, { active: true });
-      if (chosen.windowId) {
-        await chrome.windows.update(chosen.windowId, { focused: true });
-      }
-      console.log(`[SW] Self-activated ElevenLabs tab: ${chosen.url} (id=${chosen.id})`);
-    } catch {}
-    return chosen.id;
-  }
-
-  // 2. Check if user is actively on a tab in the current focused window
+  // An unbound command follows the focused web tab, regardless of the site.
   const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (activeTab && activeTab.url && !activeTab.url.startsWith('chrome://') && !activeTab.url.startsWith('chrome-extension://')) {
     targetTabId = activeTab.id;
     return targetTabId;
   }
 
-  // 3. Fallback to any active web tab
+  const allTabs = await chrome.tabs.query({});
+  // Fallback to any active web tab
   const activeWebTab = allTabs.find(t => t.active && t.url && (t.url.startsWith('http://') || t.url.startsWith('https://')));
   if (activeWebTab) {
     targetTabId = activeWebTab.id;
     return activeWebTab.id;
   }
 
-  // 4. Fallback to any web tab
+  // Fallback to any web tab
   const webTabs = allTabs.filter(t => t.url && (t.url.startsWith('http://') || t.url.startsWith('https://')));
   if (webTabs.length > 0) {
     targetTabId = webTabs[0].id;
@@ -515,21 +527,24 @@ async function getTargetTabId() {
   return null;
 }
 
-function waitForTabLoad(tabId, timeoutMs = 25000) {
-  return new Promise((resolve) => {
-    let resolved = false;
-    const done = () => {
-      if (!resolved) {
-        resolved = true;
-        chrome.tabs.onUpdated.removeListener(onUpdated);
-        resolve();
-      }
+const networkIdle = trackRequests(chrome);
+
+function waitForTabLoad(tabId, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const finish = (error) => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      if (error) reject(error);
+      else resolve();
     };
     const onUpdated = (tid, info) => {
-      if (tid === tabId && info.status === 'complete') done();
+      if (tid === tabId && info.status === 'complete') finish();
     };
+    const timer = setTimeout(() => finish(new Error('Tab load timed out')), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
-    setTimeout(done, timeoutMs);
+    chrome.tabs.get(tabId).then(tab => {
+      if (tab.status === 'complete') finish();
+    }, finish);
   });
 }
 
@@ -541,7 +556,7 @@ ws.onCommand(async (command) => {
   const { id, action, target, params = {} } = command;
 
   // A bound order pins the command to one tab. If that tab is gone, refuse rather than act elsewhere.
-  pinnedTabId = Number.isInteger(params.tab_id) ? params.tab_id : null;
+  const pinnedTabId = Number.isInteger(params.tab_id) ? params.tab_id : null;
   if (pinnedTabId != null) {
     try {
       await chrome.tabs.get(pinnedTabId);
@@ -621,48 +636,45 @@ ws.onCommand(async (command) => {
         console.log(`[SW] Navigate to: ${url}${active ? '' : ' (background)'}`);
         // Reuse existing tab if we have one, otherwise create new. new_tab: never reuse a tab
         // (opening an app must not replace whatever page the last-targeted tab shows).
-        if (targetTabId && !params.new_tab) {
-          try {
-            await chrome.tabs.get(targetTabId); // check if tab still exists
-            await chrome.tabs.update(targetTabId, { url, active });
-          } catch {
-            // Tab was closed, create new one
-            const newTab = await chrome.tabs.create({ url, active });
-            targetTabId = newTab.id;
-          }
+        let tabId = pinnedTabId ?? targetTabId;
+        if (tabId != null && pinnedTabId == null && !params.new_tab) {
+          try { await chrome.tabs.get(tabId); } catch { tabId = null; }
+        }
+        if (tabId == null || params.new_tab) {
+          tabId = (await chrome.tabs.create({ url, active })).id;
         } else {
-          const newTab = await chrome.tabs.create({ url, active });
-          targetTabId = newTab.id;
+          await chrome.tabs.update(tabId, { url, active });
         }
-        await waitForTabLoad(targetTabId, 25000);
-        // Give SPA frameworks time to hydrate
-        await sleep(2000);
-
-        // Banner/modal dismissal — try to close common overlays
+        targetTabId = tabId;
+        await waitForTabLoad(tabId, 25000);
         if (params.dismiss_banners !== false) {
-          await dismissBanners(targetTabId);
+          await dismissBanners(tabId);
         }
 
-        ws.sendResponse(id, 'success', { tabId: targetTabId });
+        ws.sendResponse(id, 'success', { tabId });
         return;
       }
 
       // ── SCREENSHOT ──────────────────────────────────────────────────────
       case 'screenshot': {
-        const tabId = await getTargetTabId();
-        if (tabId) {
-          await chrome.tabs.update(tabId, { active: true });
-          await sleep(300);
+        const tabId = await getTargetTabId(pinnedTabId);
+        if (tabId == null) throw new Error('No target tab');
+        const tab = await chrome.tabs.update(tabId, { active: true });
+        await sleep(300);
+        if (!(await chrome.tabs.get(tabId)).active) throw new Error('Target tab is no longer active');
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        const current = await chrome.tabs.get(tabId);
+        if (!current.active || current.windowId !== tab.windowId || current.url !== tab.url) {
+          throw new Error('Tab changed during screenshot');
         }
-        const dataUrl = await chrome.tabs.captureVisibleTab(null, { format: 'png' });
         const b64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-        ws.sendResponse(id, 'success', { screenshot: b64 });
+        ws.sendResponse(id, 'success', { screenshot: b64, tabId, dom_snapshot: { url: current.url, title: current.title } });
         return;
       }
 
       // ── CLICK — findPos + cdpClick (NEVER coordinates from Python) ─────
       case 'click': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const selector = params.selector || params.xpath || target?.value;
@@ -684,7 +696,7 @@ ws.onCommand(async (command) => {
 
       // ── TYPE — findPos + cdpClick to focus + cdpClear + cdpType ────────
       case 'type': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const selector = params.selector || params.xpath || target?.value;
@@ -721,7 +733,7 @@ ws.onCommand(async (command) => {
 
       // ── TYPE_CDP — direct CDP typing with xpath focus ──────────────────
       case 'type_cdp': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const text = params.text || '';
@@ -763,7 +775,7 @@ ws.onCommand(async (command) => {
 
       // ── CLICK_CDP — direct CDP mouse events ───────────────────────────
       case 'click_cdp': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         let x = params.x || 0;
@@ -791,7 +803,7 @@ ws.onCommand(async (command) => {
 
       // ── EXECUTE_SCRIPT — runs JS via CDP Runtime.evaluate (bypasses CSP) ──
       case 'execute_script': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         // Use CDP Runtime.evaluate which bypasses CSP entirely
@@ -827,7 +839,7 @@ ws.onCommand(async (command) => {
 
       // ── EXTRACT — text/html/cookies/localStorage via content script ───
       case 'extract': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const extractType = params.type || 'text';
@@ -858,7 +870,7 @@ ws.onCommand(async (command) => {
 
       // ── DISCOVER — find all interactive elements ──────────────────────
       case 'discover': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
         const elements = await discover(tabId);
         ws.sendResponse(id, 'success', { extracted_data: { elements } });
@@ -867,40 +879,17 @@ ws.onCommand(async (command) => {
 
       // ── WAIT — poll for condition ─────────────────────────────────────
       case 'wait': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
-        const condition = params.condition || 'time';
-        const value = params.value || params.selector;
-        const deadline = Date.now() + (params.timeout || 10000);
-
-        if (condition === 'time') {
-          await sleep(parseInt(value) || 1000);
-        } else if (condition === 'element_visible') {
-          while (Date.now() < deadline) {
-            const pos = await findPos(tabId, value);
-            if (pos?.found) break;
-            await sleep(300);
-          }
-        } else if (condition === 'element_hidden') {
-          while (Date.now() < deadline) {
-            const pos = await findPos(tabId, value);
-            if (!pos?.found) break;
-            await sleep(300);
-          }
-        } else if (condition === 'network_idle') {
-          await sleep(2000);
-        } else {
-          await sleep(1000);
-        }
-
+        await waitForCondition(command, tabId, findPos, networkIdle, sleep);
         ws.sendResponse(id, 'success', {});
         return;
       }
 
       // ── SCROLL ────────────────────────────────────────────────────────
       case 'scroll': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         await exec(tabId, (dir, amt) => {
@@ -916,7 +905,7 @@ ws.onCommand(async (command) => {
       // ── WHEEL — trusted mouse-wheel scrolling (CDP), like a person's wheel notches ─
       // params: x, y (pointer position), delta_y per notch (+ down / - up), notches, notch_delay_ms
       case 'wheel': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
         await cdpAttach(tabId);
         const x = Math.round(params.x ?? 400), y = Math.round(params.y ?? 400);
@@ -933,7 +922,7 @@ ws.onCommand(async (command) => {
 
       // ── KEY — send a single key or key combo via CDP ─────────────────
       case 'key': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         await cdpAttach(tabId);
@@ -970,7 +959,7 @@ ws.onCommand(async (command) => {
 
       // ── DETACH — explicitly detach debugger when sequence is done ─────
       case 'detach': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (tabId) await cdpDetach(tabId);
         ws.sendResponse(id, 'success', {});
         return;
@@ -978,7 +967,7 @@ ws.onCommand(async (command) => {
 
       // ── SELECT / DROPDOWN & INPUT CONTROL ─────────────────────────────
       case 'select': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const selector = params.selector || params.xpath || target?.value;
@@ -1069,7 +1058,7 @@ ws.onCommand(async (command) => {
 
       // ── UPLOAD — Attach files to <input type="file"> via CDP ───────────
       case 'upload': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const selector = params.selector || params.xpath || target?.value;
@@ -1135,7 +1124,7 @@ ws.onCommand(async (command) => {
 
       // ── HOVER — CDP mouseMoved to trigger CSS :hover state ────────────
       case 'hover': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         let x = params.x || 0, y = params.y || 0;
@@ -1160,7 +1149,7 @@ ws.onCommand(async (command) => {
 
       // ── OBSERVE_START — begin DOM observation on a selector or full page ─
       case 'observe_start': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const selector = params.selector || 'body';
@@ -1196,7 +1185,7 @@ ws.onCommand(async (command) => {
 
       // ── OBSERVE_DIFF — snapshot current DOM and diff against last snapshot ─
       case 'observe_diff': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const obs = domSnapshots.get(tabId);
@@ -1393,7 +1382,7 @@ ws.onCommand(async (command) => {
 
       // ── OBSERVE_STOP — stop DOM observation ──────────────────────────────
       case 'observe_stop': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const obs = domSnapshots.get(tabId);
@@ -1406,7 +1395,7 @@ ws.onCommand(async (command) => {
 
       // ── SET_DOWNLOAD_PATH — set native CDP download behavior ─────────
       case 'set_download_path': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
 
         const downloadPath = params.download_path || params.path;
@@ -1441,7 +1430,7 @@ ws.onCommand(async (command) => {
 
       // ── FIND — just find element position without clicking ────────────
       case 'find': {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) { ws.sendResponse(id, 'failure', {}, 'No target tab'); return; }
         const selector = params.selector || params.xpath || target?.value;
         const pos = await findPos(tabId, selector);
@@ -1451,7 +1440,7 @@ ws.onCommand(async (command) => {
 
       // ── FALLBACK — forward to content script ──────────────────────────
       default: {
-        const tabId = await getTargetTabId();
+        const tabId = await getTargetTabId(pinnedTabId);
         if (!tabId) {
           ws.sendResponse(id, 'failure', {}, 'No target tab — navigate first');
           return;

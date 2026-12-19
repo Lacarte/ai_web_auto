@@ -93,6 +93,16 @@ Store specifics (how to search, read cards, detect blocks) live in the store mod
 - **Deals (2026-10-30):** an offer at or under a product's `deal_price` (price + shipping) gets a check mark and goes in
   the opportunity banner; one alert per deal (again only if the same listing gets cheaper), with its own chime
   (`sounds/opportunity.wav`), even on the baseline cycle.
+  - `deal_price` must be at or under `max_price`: an offer over the cap doesn't match, so it can't be a deal.
+  - build-deals (2026-11-02): deal prices sit at the cheapest real offers (5060 Ti 725, P520 730, Z4 G4 550). A deal
+    means a low price for that part, not that the build fits $1,000.
+  - build-deals RTX 4090 24GB (2026-11-15 to 2026-12-09, user): any 4090 at or under $2,500 with shipping is a deal; it sits
+    outside the $1,000 budget. Titles needn't say 24GB (every desktop 4090 has it); 4090 D, 16GB and 48GB titles are
+    rejected; eBay sellers need 100+ ratings; offers under $900 are dropped as accessories.
+  - build-deals (2026-11-26, user): eBay and Amazon only (Best Buy and PC Server & Parts dropped); RTX 5060 Ti 16GB
+    at or under $650 with shipping (a $650.00 offer counts).
+  - build-deals (2026-12-09, user): only the RTX 5060 Ti 16GB, only on eBay, at or under $750 with shipping (a
+    $750.00 offer counts). The RTX 4090 and Amazon were dropped.
   - eBay auctions count only when bid + shipping is under the deal price and they end within 24 h, and are always
     labelled "bid, not a price".
   - A selectable eBay listing counts only at the price its page showed after `config_check.py` selected the required

@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "description": "Shared state between AI Web-Auto instances (Chrome + SCRIPTASE Chromium). Knowledge is shared at runtime via symlinks: SCRIPTASE.app/ symlinks point to the canonical copies in ai-web-auto/.",
+  "instances": {
+    "chrome": {
+      "label": "Chrome (price_watch / modules)",
+      "extension_path": "ai-web-auto-extension",
+      "default_port": 8767,
+      "cwd": "D:/@Workspace/@Development/@Projects/ai-web-auto"
+    },
+    "scriptase": {
+      "label": "SCRIPTASE Chromium",
+      "extension_path": "SCRIPTASE.app/tools/extensions/ai-web-auto-extension",
+      "default_port": 8765,
+      "cwd": "D:/@Workspace/@Development/@Projects/SCRIPTASE.app"
+    }
+  },
+  "shared_knowledge": {
+    "canonical_base": "D:/@Workspace/@Development/@Projects/ai-web-auto",
+    "learned_selectors": "@learning-process/output/execution/learned_selectors.json",
+    "modules": "@modules",
+    "recipes": "@learning-process/output",
+    "sharing_method": "symlinks",
+    "symlinks": [
+      {
+        "link": "SCRIPTASE.app/@learning-process",
+        "target": "ai-web-auto/@learning-process"
+      },
+      {
+        "link": "SCRIPTASE.app/@modules",
+        "target": "ai-web-auto/@modules"
+      },
+      {
+        "link": "SCRIPTASE.app/learning-process",
+        "target": "ai-web-auto/@learning-process",
+        "reason": "Backend code uses bare 'learning-process/output/' without @ prefix"
+      }
+    ]
+  },
+  "port_ranges": {
+    "scriptase": [8765],
+    "chrome": [8767, 8768, 8769],
+    "reserved": [8766]
+  }
+}

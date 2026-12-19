@@ -118,7 +118,7 @@ main { flex: 1; padding: 14px; display: grid; gap: 12px; grid-template-columns: 
     <div class="brand-mark">DW</div>
     <div>
       <div class="brand-title">Deal Watch</div>
-      <div class="brand-desc">RTX 5060 Ti 16GB · Lenovo P520 · HP Z4 G4 — every 6 h, read-only</div>
+      <div class="brand-desc">RTX 5060 Ti 16GB on eBay — every 6 h, read-only</div>
     </div>
   </div>
   <div class="topbar-right">
@@ -156,6 +156,7 @@ main { flex: 1; padding: 14px; display: grid; gap: 12px; grid-template-columns: 
       <div class="card-head"><span class="card-title">Best price per product (last cycle)</span><span class="eyebrow">price + shipping · with ~7% Miami tax</span></div>
       <div class="prods" id="prods"><div class="empty">No cycle yet.</div></div>
     </div>
+    <div><div class="card-head"><span class="card-title">Listing history</span></div><div id="history" class="hint"></div></div>
   </section>
 </main>
 
@@ -229,7 +230,7 @@ function renderDeals(o, dealPrices) {
 
 function stepBars(r) {
   return [1, 2, 3].map(i => {
-    const code = [null, "price_watch", "config_check", "claude"][i];
+    const code = [null, "price_watch", "config_check", r.source === "codex" ? "codex" : "claude"][i];
     let c = "";
     if (r.exit_codes[code] !== undefined) c = r.exit_codes[code] === 0 ? "done" : "bad";
     else if (r.status === "running" && r.step === i) c = "cur";
@@ -243,13 +244,14 @@ function renderRuns(rs) {
   if (!selected || !rs.find(r => r.id === selected)) selected = (rs.find(r => r.status === "running") || rs[0]).id;
   $("runs").innerHTML = rs.map(r => {
     const [cls, label] = STATUS[r.status] || ["", r.status];
+    const base = r.source === "codex" ? "/codex-reports/" : "/reports/";
     return `<div class="run ${r.id === selected ? "sel" : ""}" data-id="${esc(r.id)}">
-      <div class="run-top"><span class="run-when">${esc((r.started || r.id).replace("T", " "))}</span>
+      <div class="run-top"><span class="run-when">${esc((r.started || r.id).replace("T", " "))} · ${esc(r.source)}</span>
         <span class="badge ${cls}"><span class="bd"></span>${esc(label)}${r.status === "running" ? " · " + esc(r.step_name) : ""}</span></div>
       <div class="steps">${stepBars(r)}</div>
       <div class="run-meta"><span>${r.deals == null ? "deals: —" : (r.deals ? `<b style="color:var(--ok)">✓ ${r.deals} deal(s)</b>` : "no deal")}</span>
-        ${r.report ? `<a href="/reports/${esc(r.report)}" target="_blank">report</a>` : `<span>no report</span>`}
-        <a href="/reports/${esc(r.log)}" target="_blank">log</a></div>
+        ${r.report ? `<a href="${base}${esc(r.report)}" target="_blank" rel="noopener">report</a>` : `<span>no report</span>`}
+        <a href="${base}${esc(r.log)}" target="_blank" rel="noopener">log</a></div>
     </div>`;
   }).join("");
   document.querySelectorAll(".run").forEach(el => el.onclick = () => { selected = el.dataset.id; renderRuns(rs); renderLog(rs); });
@@ -261,7 +263,7 @@ function renderLog(rs) {
   if (!r) return;
   const box = $("log"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
   $("logTitle").textContent = "Run " + (r.started || r.id).replace("T", " ");
-  $("logLinks").innerHTML = r.report ? `<a href="/reports/${esc(r.report)}" target="_blank">open report</a>` : "";
+  $("logLinks").innerHTML = r.report ? `<a href="${r.source === "codex" ? "/codex-reports/" : "/reports/"}${esc(r.report)}" target="_blank" rel="noopener">open report</a>` : "";
   box.textContent = r.tail.join("\n") || "(empty)";
   if (atEnd || r.status === "running") box.scrollTop = box.scrollHeight;
   $("logHint").innerHTML = r.notes.length ? r.notes.map(n => `<div class="note">${esc(n)}</div>`).join("") : "";
@@ -292,6 +294,10 @@ function renderSchedule(s, running) {
   $("runBtn").disabled = !!running;
 }
 
+function renderHistory(rows) {
+  $("history").innerHTML = rows.length ? rows.map(r => `<div class="kv"><span>${esc((r.at || "").replace("T", " ").slice(0, 16))} · ${esc(r.label)} · ${esc(r.product)}${r.before != null ? " · " + money(r.before) + " → " : " · "}${r.after != null ? money(r.after) : ""}${r.availability ? " · " + esc(r.availability) : ""}</span> <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title || "listing")}</a></div>`).join("") : "No listing history yet.";
+}
+
 async function refresh() {
   try {
     last = await fetch("/api/status").then(r => r.json());
@@ -299,6 +305,7 @@ async function refresh() {
     renderDeals(last.opportunities, last.deal_prices);
     renderRuns(last.runs);
     renderProducts(last.products);
+    renderHistory(last.history || []);
   } catch (e) { $("runText").textContent = "monitor server not reachable"; }
   setTimeout(refresh, last && last.running ? 5000 : 15000);
 }

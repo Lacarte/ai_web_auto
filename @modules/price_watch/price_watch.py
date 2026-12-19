@@ -796,7 +796,8 @@ async def cycle(search, w: dict, state: dict, d: Path, check=None) -> list[dict]
                         if not _blocked(ex):
                             raise
                         block_store(blocked, store, ex)
-            if ok_searches and store not in blocked:  # a store cut short by a check: its unseen offers aren't gone
+            # A partial search cannot establish that a previously seen offer disappeared.
+            if ok_searches and ok_searches == sum(kind == "bin" for _, kind in tasks) and store not in blocked:
                 mark_gone(state, pname, store, cycle_no)
         c = compare(state, pname, cycle_no, tax)
         comps.append(c)

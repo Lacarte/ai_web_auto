@@ -34,14 +34,16 @@ class BrowserAgent:
         host: str = "localhost",
         port: int = 8765,
         auth_token: str | None = None,
+        app_id: str | None = None,
         model: str = DEFAULT_MODEL,
         api_key: str | None = None,
         safety: SafetyCheck | None = None,
         effort: str = "medium",
         refusal_fallback: bool = True,
     ):
-        self.server = WebSocketServer(host=host, port=port, auth_token=auth_token)
+        self.server = WebSocketServer(host=host, port=port, auth_token=auth_token, app_id=app_id)
         self.task_queue = TaskQueue()
+        self._task_lock = asyncio.Lock()
         self.ai = AIAgent(server=self.server, model=model, api_key=api_key, safety=safety,
                           effort=effort, refusal_fallback=refusal_fallback)
         self.screenshots = ScreenshotProcessor()
@@ -77,15 +79,21 @@ class BrowserAgent:
         max_steps: int = 50,
     ) -> TaskResult:
         """Execute an AI-driven automation task."""
-        task = await self.task_queue.add(objective=objective, start_url=start_url, max_steps=max_steps)
-        task = await self.task_queue.get_next()
-        try:
-            result = await self.ai.execute_task(task)
-            await self.task_queue.complete(task.id, result_data=result.data)
-            return result
-        except Exception as e:
-            await self.task_queue.complete(task.id, error=str(e))
-            return TaskResult(task_id=task.id, objective=objective, success=False, error=str(e))
+        # Each run owns the server's tab binding and observation state until cleanup.
+        async with self._task_lock:
+            await self.task_queue.add(objective=objective, start_url=start_url, max_steps=max_steps)
+            task = await self.task_queue.get_next()
+            try:
+                result = await self.ai.execute_task(task)
+                await self.task_queue.complete(task.id, result_data=result.data,
+                                               error=None if result.success else (result.error or "Task failed"))
+                return result
+            except asyncio.CancelledError:
+                await self.task_queue.cancel(task.id)
+                raise
+            except Exception as e:
+                await self.task_queue.complete(task.id, error=str(e) or type(e).__name__)
+                return TaskResult(task_id=task.id, objective=objective, success=False, error=str(e))
 
     # ── Direct browser commands ──────────────────────────────────────────
 

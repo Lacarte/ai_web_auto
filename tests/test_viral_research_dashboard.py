@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1] / "@modules" / "viral_research"
+if not MODULE.is_dir():
+    raise unittest.SkipTest("Viral research module is not installed")
 sys.path.insert(0, str(MODULE))
 import dashboard as D  # noqa: E402
 

@@ -12,7 +12,7 @@ import json
 import threading
 import unittest
 import warnings
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
@@ -61,6 +61,7 @@ class StubAPI:
 
     def close(self):
         self.httpd.shutdown()
+        self.httpd.server_close()
 
 
 class FakeServer:
@@ -74,6 +75,54 @@ class FakeServer:
         elements = [{"tag": "button", "text": "Go", "selector": "#go", "type": "submit"}]
         return Response(correlation_id=command.id, status=ResponseStatus.SUCCESS,
                         data=ResponseData(extracted_data={"elements": elements}))
+
+
+class TaskExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.server = AsyncMock()
+        self.server.bound_connection_id = 1
+        self.server.session = SessionState()
+        self.server.screenshot.return_value = Response()
+        self.server.send_command.return_value = Response(status=ResponseStatus.FAILURE)
+        self.agent = AIAgent(self.server, api_key="offline")
+        self.addAsyncCleanup(self.agent.client.close)
+        self.fallback = {"action": "click", "params": {"label": "buy"}}
+        self.agent._decide_next_action = AsyncMock(return_value={**DECISION, "fallback_action": self.fallback})
+        self.task = Task(max_steps=1)
+
+    async def test_rejected_backup_is_never_sent(self):
+        confirm = Mock(return_value=False)
+        self.agent.set_confirmation_callback(confirm)
+        await self.agent.execute_task(self.task)
+        confirm.assert_called_once_with(self.fallback)
+        self.server.send_command.assert_awaited_once()
+        self.assertEqual(self.task.action_history[-1]["status"], "rejected")
+
+    async def test_confirmation_required_without_callback(self):
+        await self.agent.execute_task(self.task)
+        self.server.send_command.assert_awaited_once()
+        self.assertEqual(self.task.action_history[-1]["status"], "skipped_no_confirmation")
+
+    async def test_approved_backup_is_sent(self):
+        self.agent.set_confirmation_callback(lambda action: True)
+        await self.agent.execute_task(self.task)
+        self.assertEqual(self.server.send_command.await_count, 2)
+
+    async def test_unknown_outcome_stops_without_backup(self):
+        self.server.send_command.return_value = Response(status=ResponseStatus.FAILURE, outcome_unknown=True)
+        self.agent.set_confirmation_callback(lambda action: True)
+        result = await self.agent.execute_task(self.task)
+        self.assertFalse(result.success)
+        self.server.send_command.assert_awaited_once()
+        self.server.observe_stop.assert_awaited_once()
+
+    async def test_readiness_failure_stops_before_decision(self):
+        self.task.start_url = "https://example.com/"
+        self.server.navigate.return_value = Response()
+        self.server.wait_for.return_value = Response(status=ResponseStatus.FAILURE, error="Timed out")
+        result = await self.agent.execute_task(self.task)
+        self.assertIn("Timed out", result.error)
+        self.agent._decide_next_action.assert_not_awaited()
 
 
 class AgentDecisionTests(unittest.TestCase):
@@ -157,6 +206,22 @@ class AgentDecisionTests(unittest.TestCase):
         resp = asyncio.run(agent._execute_action({"action": "teleport", "target": {}, "params": {}}))
         self.assertEqual(resp.status, ResponseStatus.FAILURE)
         self.assertIn("teleport", resp.error)
+
+
+class ControllerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_run_is_recorded_as_failed(self):
+        from ai_web_auto_backend.automation_controller import BrowserAgent
+        from ai_web_auto_backend.core.state import TaskStatus
+
+        controller = BrowserAgent(api_key="offline")
+        self.addAsyncCleanup(controller.ai.client.close)
+        controller.server.screenshot = AsyncMock(return_value=Response(status=ResponseStatus.FAILURE,
+                                                                       error="Bound tab is closed"))
+        result = await controller.execute_task("Check price")
+        self.assertFalse(result.success)
+        self.assertIn("Bound tab is closed", result.error)
+        self.assertEqual(controller.task_queue.get_task(result.task_id).status, TaskStatus.FAILED)
+        self.assertIsNone(controller.server.bound_connection_id)
 
 
 class CliTests(unittest.TestCase):

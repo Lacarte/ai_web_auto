@@ -9,7 +9,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "@modules" / "viral_research"))
+MODULE = Path(__file__).resolve().parents[1] / "@modules" / "viral_research"
+if not MODULE.is_dir():
+    raise unittest.SkipTest("Viral research module is not installed")
+sys.path.insert(0, str(MODULE))
 from analysis import prelaunch as PL  # noqa: E402
 import prelaunch as P  # noqa: E402
 

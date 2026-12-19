@@ -425,6 +425,14 @@ class Cycle(unittest.TestCase):
 
 DEALS = json.loads((ROOT / "@modules" / "price_watch" / "watches" / "build-deals.json").read_text(encoding="utf-8"))
 G16, Z4 = "RTX 5060 Ti 16GB", "HP Z4 G4 (64GB+)"
+# The workstation was removed from the live watch on 2026-11-08 (the user searches for one later), so the
+# multi-product deal logic is exercised against this frozen copy of its rules instead of the watch file.
+DEALS["products"][Z4] = json.loads(r"""{ "queries": { "ebay": [ "hp z4 g4 64gb" ], "amazon": [ "hp z4 g4 workstation 64gb" ], "pcsp": [ "hp z4 g4" ] }, "min": 150, "max": 1000, "max_price": 650, "deal_price": 550, "require": [ "\\bZ4\\s?G4\\b", "\\b(64|96|128|192|256|384|512|768|1024)\\s?GB\\b(?!\\s*(?:\\w+\\s+)?(?:SSD|HDD|NVMe|M\\.2|SATA|SAS|storage|hard|drive|disk|eMMC|flash|HD\\b))" ], "reject_sets": [ "not_a_system" ], "allow_excluded": [ "no (gpu|graphics|video card)" ], "prefer": [ "\\b1000\\s?W\\b", "\\b1\\s?TB\\b.*\\b(nvme|m\\.2)\\b" ], "flag": [ "\\b465\\s?W\\b|\\b750\\s?W\\b" ], "flag_sets": [ "risky" ], "ebay": { "min_feedback": 50 }, "amazon": { "pages": 2 }, "configure": { "model": "\\bZ4\\s?G4\\b", "ram_gb_min": 64, "psu_min_w": 1000 }, "_deal_rule": "HP QuickSpecs: the 465W supply has no GPU cables; 750W = one card through a 6-to-8-pin adapter; 1000W = two cards (with HP's card-guide kit). Check the supply before buying." }""")
+DEALS["products"]["Lenovo P520 (64GB+)"] = json.loads(r"""{ "queries": { "ebay": [ "lenovo thinkstation p520 64gb" ], "amazon": [ "lenovo thinkstation p520 64gb" ], "pcsp": [ "thinkstation p520" ] }, "min": 150, "max": 1000, "max_price": 730, "deal_price": 730, "require": [ "\\bP520\\b", "\\b(64|96|128|192|256|384|512|768|1024)\\s?GB\\b(?!\\s*(?:\\w+\\s+)?(?:SSD|HDD|NVMe|M\\.2|SATA|SAS|storage|hard|drive|disk|eMMC|flash|HD\\b))" ], "reject": [ "\\bP520c\\b" ], "reject_sets": [ "not_a_system" ], "allow_excluded": [ "no (gpu|graphics|video card)" ], "prefer": [ "\\b(900|1000)\\s?W\\b", "\\b1\\s?TB\\b.*\\b(nvme|m\\.2)\\b" ], "flag_sets": [ "risky" ], "ebay": { "min_feedback": 50 }, "amazon": { "pages": 2 }, "configure": { "model": "\\bP520\\b(?!c)", "ram_gb_min": 64, "psu_min_w": 0 }, "_deal_rule": "every P520 supply (690/900/1000W) has two 8-pin GPU cables and takes a 2nd card (Lenovo Power Configurator v1.6); the P520c (single GPU) is rejected" }""")
+DEALS["products"]["RTX 4090 24GB"] = json.loads(r"""{"queries": {"ebay": ["rtx 4090 24gb"], "amazon": ["rtx 4090 24gb"]}, "min": 900, "max": 2600, "min_price": 900, "max_price": 2500, "deal_price": 2500, "require": ["(?:\\bRTX\\s?-?|\\b)4090\\b"], "reject": ["4090\\s?D\\b", "\\b(16|48)\\s?GB\\b", "\\bfor (rtx|nvidia|geforce|gpu)\\b|compatible with|\\b(fans?|cooler|heatsink|shroud|bracket|backplate|water\\s?block) only\\b|replacement (fans?|cooler)"], "reject_sets": ["not_a_card"], "flag": ["water\\s?block|liquid|hybrid|\\bAIO\\b|blower|\\bturbo\\b"], "flag_sets": ["risky"], "ebay": {"min_feedback": 100, "auction_details": 3}, "amazon": {"pages": 1}}""")  # left the watch 2026-12-09; its rules stay tested
+# These tests pin their own prices: the watch's deal prices are the user's to change.
+DEALS["products"][G16].update(max_price=650, deal_price=450)
+DEALS["products"][Z4].update(deal_price=420)
 
 
 class Deals(unittest.TestCase):
@@ -455,6 +463,13 @@ class Deals(unittest.TestCase):
         self.assertEqual(d[0]["landed_est"], round(449.99 * 1.07, 2))
         self.assertIn("NOT a price", d[2]["notes"][0])  # a current bid is never presented as a price
         self.assertIn("selected on the page", d[1]["notes"][0])
+
+    def test_deal_price_is_within_the_cap(self):
+        """deals_for only sees matching offers, and an offer over max_price doesn't match: a higher deal price never fires."""
+        for f in (ROOT / "@modules" / "price_watch" / "watches").glob("*.json"):
+            for name, p in json.loads(f.read_text(encoding="utf-8"))["products"].items():
+                if p.get("deal_price") and p.get("max_price"):
+                    self.assertLessEqual(p["deal_price"], p["max_price"], f"{f.name}: {name}")
 
     def test_alert_once_per_deal_unless_cheaper(self):
         st = {}
@@ -538,6 +553,25 @@ class Deals(unittest.TestCase):
         self.assertIsNotNone(PW.matches(g, eb("7", "ASUS Dual RTX 5060 Ti 8GB", 300)))
         p = PW.rules_for(DEALS, DEALS["products"]["Lenovo P520 (64GB+)"], "ebay")
         self.assertIsNotNone(PW.matches(p, eb("8", "Lenovo ThinkStation P520c W-2135 64GB", 380)))
+
+    def test_rtx_4090_rules(self):
+        """2026-11-15: any RTX 4090 at or under $2,500 with shipping. Every desktop 4090 is 24GB, so titles needn't say it."""
+        r = PW.rules_for(DEALS, DEALS["products"]["RTX 4090 24GB"], "ebay")
+        self.assertEqual((r["max_price"], r["deal_price"]), (2500, 2500))
+        for title in ("NVIDIA GeForce RTX 4090 Founders Edition 24GB GDDR6X", "ASUS ROG Strix GeForce RTX4090 OC White",
+                      "Gigabyte RTX 4090 Gaming OC 24G Dual BIOS"):
+            self.assertIsNone(PW.matches(r, eb("1", title, 1899.0)), title)
+        self.assertIsNone(PW.matches(r, eb("2", "MSI RTX 4090 Gaming X Trio 24GB", 2450.0, 50.0)))  # $2,500.00 with shipping
+        self.assertIn("> max", PW.matches(r, eb("3", "MSI RTX 4090 Gaming X Trio 24GB", 2450.0, 50.01)))
+        for title in ("RTX 4090 D 24GB GDDR6X", "RTX 4090D 24GB", "RTX 4090 48GB Turbo", "Lenovo Legion Laptop RTX 4090 16GB",
+                      "Gaming PC Intel Core i9-14900K RTX 4090 64GB DDR5 2TB", "RTX 4080 Super 16GB",
+                      "16-pin 12VHPWR power cable for RTX 4090"):
+            self.assertIsNotNone(PW.matches(r, eb("4", title, 1500.0)), title)
+        self.assertIn("< min", PW.matches(r, eb("5", "Vertical GPU support stand RTX 4090", 25.0)))
+        self.assertIn("seller has 60 ratings", PW.matches(r, eb("6", "RTX 4090 Founders Edition", 1700.0, fb=(100.0, 60))))
+        self.assertTrue(PW.notes_for(r, eb("7", "MSI RTX 4090 SUPRIM LIQUID X 24G", 1999.0)))  # liquid-cooled: a CHECK note
+        g = PW.rules_for(DEALS, DEALS["products"][G16], "ebay")
+        self.assertIsNotNone(PW.matches(g, eb("8", "NVIDIA GeForce RTX 4090 Founders Edition 24GB", 1500.0)))  # stays in its own product
 
 
 import config_check as CC  # noqa: E402

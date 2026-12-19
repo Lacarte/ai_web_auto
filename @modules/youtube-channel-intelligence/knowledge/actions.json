@@ -1,0 +1,20 @@
+{
+  "actions": {
+    "audit": {
+      "page": "channel",
+      "description": "Collect public channel and watch page measurements",
+      "uses": [
+        "video_tile"
+      ],
+      "evidence": "Matched channel and video IDs in channel-videos.csv"
+    },
+    "read_studio": {
+      "page": "studio",
+      "description": "Read owner visible analytics in a dedicated, pinned tab",
+      "uses": [
+        "studio_view"
+      ],
+      "evidence": "Channel ID match, requested window and date stamp"
+    }
+  }
+}

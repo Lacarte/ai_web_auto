@@ -2,7 +2,16 @@
   "permissions": {
     "allow": [
       "PowerShell(Get-ChildItem \"@modules\\\\elevenLabs\\\\@downloads\" -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 15 LastWriteTime, Length, @{n='Path';e={$_.FullName.Replace\\(\\(Get-Location\\).Path,''\\)}} | Format-Table -AutoSize | Out-String -Width 250; Get-Content \"@modules\\\\elevenLabs\\\\simulate_run.bat\"; netstat -aon | findstr \":8765\")",
-      "PowerShell($r=\"@modules\\\\viral_research\"; Get-ChildItem $r -Depth 0 | Select Name; \"---downloads\"; Get-ChildItem \"$r\\\\@downloads\" -Depth 0 | Select Name; \"---zen\"; Get-ChildItem \"$r\\\\@downloads\" -Recurse -Directory | Where-Object { $_.FullName -match 'zen|medit|zan' } | Select -First 30 FullName)"
+      "PowerShell($r=\"@modules\\\\viral_research\"; Get-ChildItem $r -Depth 0 | Select Name; \"---downloads\"; Get-ChildItem \"$r\\\\@downloads\" -Depth 0 | Select Name; \"---zen\"; Get-ChildItem \"$r\\\\@downloads\" -Recurse -Directory | Where-Object { $_.FullName -match 'zen|medit|zan' } | Select -First 30 FullName)",
+      "PowerShell(netstat -aon)",
+      "PowerShell(Get-Process chrome -ErrorAction SilentlyContinue)",
+      "PowerShell(try { Get-ScheduledTask -TaskName \"AI Web-Auto build deals\" -ErrorAction Stop | Select-Object TaskName, State, @{N='Triggers';E={\\($_.Triggers | ForEach-Object { $_.ToString\\(\\) }\\) -join '; '}} | Format-List } catch { Write-Output \"Task not found: $_\" })",
+      "PowerShell($task = Get-ScheduledTask -TaskName \"AI Web-Auto build deals\"; $task.Triggers | ForEach-Object { [PSCustomObject]@{ Type = $_.CimClass.CimClassName; StartBoundary = $_.StartBoundary; Enabled = $_.Enabled } } | Format-Table -AutoSize; $task.Actions | ForEach-Object { [PSCustomObject]@{ Execute = $_.Execute; Arguments = $_.Arguments; WorkingDir = $_.WorkingDirectory } } | Format-List)",
+      "PowerShell($desktop = [Environment]::GetFolderPath\\(\"Desktop\"\\); $ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut\\(\"$desktop\\\\Build Deals Check.lnk\"\\); $sc.TargetPath = \"D:\\\\@Workspace\\\\@Development\\\\@Projects\\\\ai-web-auto\\\\@modules\\\\price_watch\\\\run-build-deals.bat\"; $sc.WorkingDirectory = \"D:\\\\@Workspace\\\\@Development\\\\@Projects\\\\ai-web-auto\"; $sc.Description = \"Run build-deals price check now \\(eBay + Amazon + Best Buy, then Claude report\\)\"; $sc.IconLocation = \"shell32.dll,22\"; $sc.Save\\(\\); Write-Output \"Created: $desktop\\\\Build Deals Check.lnk\")",
+      "PowerShell(Get-Process -Name \"chrome\",\"chromium\" -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path, @{N='CmdLine';E={\\(Get-CimInstance Win32_Process -Filter \"ProcessId=$\\($_.Id\\)\"\\).CommandLine}} | Where-Object { $_.CmdLine -match \"extension\" -or $_.CmdLine -match \"user-data\" -or $_.Path -ne $null } | Select-Object -First 10 | Format-Table Id, ProcessName, Path -AutoSize)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)"
     ]
   }
 }

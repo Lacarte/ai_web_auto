@@ -6,7 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "@modules" / "viral_research"))
+MODULE = Path(__file__).resolve().parents[1] / "@modules" / "viral_research"
+if not MODULE.is_dir():
+    raise unittest.SkipTest("Viral research module is not installed")
+sys.path.insert(0, str(MODULE))
 from analysis import metrics as M  # noqa: E402
 from analysis import patterns as P  # noqa: E402
 

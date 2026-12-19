@@ -175,6 +175,7 @@ class TmpCase(unittest.TestCase):
 
 
 class TestRegistry(TmpCase):
+    @unittest.skipUnless((ROOT / "@modules" / "elevenLabs").is_dir(), "ElevenLabs module is not installed")
     def test_elevenlabs_knowledge_is_valid(self):
         errors, warnings_ = mk.check(mk.load(ROOT / "@modules" / "elevenLabs"))
         self.assertEqual(errors, [])
@@ -220,7 +221,10 @@ class TestRegistry(TmpCase):
         self.assertTrue(any("must match the folder" in e for e in mk.check(mk.load(d))[0]))
 
     def test_placeholders_render_registered_values(self):
-        m = mk.load(ROOT / "@modules" / "elevenLabs")
+        m = self.module(locators={
+            "download_button": {"page": "home", "css": 'button[aria-label="Download"]'},
+            "mp3_menu_item": {"page": "home", "text": "MP3"},
+        })
         out = m.js("document.querySelector(@@download_button@@).textContent === @@mp3_menu_item.text@@")
         self.assertEqual(out, 'document.querySelector("button[aria-label=\\"Download\\"]").textContent === "MP3"')
         with self.assertRaises(mk.KnowledgeError):
